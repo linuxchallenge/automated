@@ -23,6 +23,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from bs4 import BeautifulSoup
+import option_chain_recorder
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,12 @@ class OptionChainData:
                 return None
 
             spot_price = df_ce['underlyingValue'].iloc[0] if 'underlyingValue' in df_ce.columns and not df_ce.empty else 0
+
+            # every strike of this expiry, before the chain is cut to ATM +-10, for backtests
+            option_chain_recorder.record(
+                symbolData, 'nse', first_expiry, spot_price,
+                option_chain_recorder.rows_from_frame(df_ce, 'CE', 'strikePrice', 'lastPrice', 'openInterest', 'totalTradedVolume')
+                + option_chain_recorder.rows_from_frame(df_pe, 'PE', 'strikePrice', 'lastPrice', 'openInterest', 'totalTradedVolume'))
 
             # Find the ATM strike (nearest to spot price) for CE and PE
             atm_ce_strike = df_ce.loc[(df_ce['strikePrice'] - spot_price).abs().idxmin()]['strikePrice']
@@ -480,6 +487,7 @@ class OptionChainData:
             print("No option contracts found in data")
             return None
 
+        full_rows = []  # every strike, for option_chain_recorder
         for option in option_contracts:
             strike_price = option.get('strikePrice')
             if strike_price is None:
@@ -506,12 +514,19 @@ class OptionChainData:
             # Convert strike price from paise to rupees (divide by 100)
             strike_price = float(strike_price) / 100
 
+            for side, side_data, live in (('CE', ce_data, call_live_data), ('PE', pe_data, put_live_data)):
+                if side_data is not None:
+                    full_rows.append({'strike': strike_price, 'option_type': side, 'ltp': live.get('ltp'),
+                                      'oi': live.get('oi'), 'volume': live.get('volume')})
+
             result_dict[strike_price] = {
                 'call_ltp': call_ltp, 
                 'put_ltp': put_ltp,
                 'call_open_interest': call_open_interest,
                 'put_open_interest': put_open_interest
             }
+
+        option_chain_recorder.record(symbolData, 'groww', None, spot_price, full_rows)
 
         if not result_dict:
             print("No option data extracted from contracts")
@@ -889,6 +904,12 @@ class OptionChainData:
             # Step 6: Create a DataFrame
             df_ce = pd.DataFrame(ce_parsed_data)
             df_ce['strikePrice'] = pd.to_numeric(df_ce['strikePrice'], errors='coerce')
+
+            # every strike of this expiry, for backtests (the BSE parser reads no volume)
+            option_chain_recorder.record(
+                symbolData, 'bse', self.bse_expiry_date_pd, spot_price,
+                option_chain_recorder.rows_from_frame(df_ce, 'CE', 'strikePrice', 'call_ltp', 'call_open_interest')
+                + option_chain_recorder.rows_from_frame(df_pe, 'PE', 'strikePrice', 'put_ltp', 'put_open_interest'))
 
             # Get the rows with the highest, second highest, and third highest openInterest in df_ce and df_pe
             ce_rows_sorted_by_open_interest = self.extract_top_open_interest_values_ce(df_ce)

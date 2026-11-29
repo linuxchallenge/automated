@@ -52,6 +52,7 @@ from update_cash_sl import run_cash_sl_update
 from elliot_wave_signals import ElliotWaveSignalGenerator, ACCOUNTS_URL as EW_ACCOUNTS_URL
 from elliot_cash_stratergy import ElliotCashStratergy
 from fund_optimizer import FundOptimizer
+import option_chain_recorder
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -311,6 +312,8 @@ def main():
     cash_sl_updated_today = False
     # Flag to track if EW signals have been generated today (runs at 3:45–4:15 PM)
     ew_signals_generated_today = False
+    # Flag to track if the day's full option chain CSVs have been turned into Parquet (runs at 3:45–4:15 PM)
+    option_chain_parquet_done_today = False
 
     try:
         while True:
@@ -414,6 +417,14 @@ def main():
                     except Exception as e:
                         logging.error("Fund weekly report failed: %s", e)
 
+                # Turn the day's full option chain snapshots into Parquet at 3:45–4:15 PM
+                if time_dt(15, 45) <= current_time_dt <= time_dt(16, 15) and not option_chain_parquet_done_today:
+                    try:
+                        option_chain_recorder.finalize()
+                    except Exception as e:
+                        logging.error(f"Option chain parquet failed: {e}")
+                    option_chain_parquet_done_today = True
+
                 # Run Cash SL Update at 11:10 PM daily
                 if time_dt(23, 10) <= current_time_dt <= time_dt(23, 15):
                     if not cash_sl_updated_today:
@@ -431,6 +442,7 @@ def main():
                 if current_time_dt < time_dt(0, 5):
                     cash_sl_updated_today = False
                     ew_signals_generated_today = False
+                    option_chain_parquet_done_today = False
                     fund_optimizer.reset_weekly_flag()
 
                 # Sleep for a specified interval (e.g., 1 minute)
