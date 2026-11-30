@@ -95,3 +95,27 @@ def test_nse_path_records_every_strike_not_just_atm_band():
     ce = d[(d.option_type == 'CE') & (d.strike == 25000)].iloc[0]
     assert (ce.close, ce.oi, ce.volume, ce.spot, ce.source) == (25.0, 115, 5015, 25003, 'nse')
     assert ce.contract_expiry == '2026-12-01'
+
+
+def groww_page(expiry='2026-12-01'):
+    contracts = [{'strikePrice': k * 100,
+                  'ce': {'liveData': {'ltp': 30.0, 'oi': 10}},
+                  'pe': {'liveData': {'ltp': 20.0, 'oi': 12}}} for k in (24950, 25000, 25050)]
+    agg = {'currentExpiry': expiry} if expiry else {}
+    return {'props': {'pageProps': {'data': {'company': {'liveData': {'ltp': 25003}},
+                                             'optionChain': {'optionContracts': contracts,
+                                                             'aggregatedDetails': agg}}}}}
+
+
+@pytest.mark.parametrize('expiry,expected', [('2026-12-01', '2026-12-01'), (None, None)])
+def test_groww_path_records_current_expiry(expiry, expected):
+    with patch.object(rec, 'datetime') as fake_dt:
+        fake_dt.now.return_value = T
+        try:
+            OptionChainData('NIFTY').parse_json_groww(groww_page(expiry), 0, 0, 0, 'NIFTY')
+        except Exception:  # only the recorder hook matters here
+            pass
+    d = read_day()
+    assert len(d) == 6 and set(d.source) == {'groww'}
+    got = d.contract_expiry.iloc[0]
+    assert (None if pd.isna(got) else got) == expected

@@ -526,7 +526,8 @@ class OptionChainData:
                 'put_open_interest': put_open_interest
             }
 
-        option_chain_recorder.record(symbolData, 'groww', None, spot_price, full_rows)
+        groww_expiry = data.get('props', {}).get('pageProps', {}).get('data', {}).get('optionChain', {}).get('aggregatedDetails', {}).get('currentExpiry')
+        option_chain_recorder.record(symbolData, 'groww', groww_expiry, spot_price, full_rows)
 
         if not result_dict:
             print("No option data extracted from contracts")
