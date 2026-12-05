@@ -685,6 +685,45 @@ class PlaceOrder:
             logging.error(f"Invalid account or API object not initialized: {account}")
             return None
 
+    def _broker(self, account):
+        return {'deepti': self.obj_1, 'leelu': self.obj_2, 'avanthi': self.obj_3, 'kite': self.obj_4}.get(account)
+
+    def place_sl_buy(self, account, strike, pe_ce, symbol, qty, trigger_price, limit_price, intraday=False):
+        """Broker-side stop-loss limit BUY for a sold option leg. qty is in lots.
+        Splits at the exchange freeze limit like place_orders. Returns the order id
+        (comma-joined if split) or -1; chunks already placed are cancelled on failure."""
+        multiplier = {'NIFTY': 65, 'BANKNIFTY': 30, 'FINNIFTY': 65, 'MIDCPNIFTY': 50, 'SENSEX': 20}.get(symbol, 1)
+        broker = self._broker(account)
+        if broker is None or not hasattr(broker, 'place_sl_buy_order'):
+            logging.error(f"place_sl_buy: no broker connection for {account}")
+            return -1
+        freeze = freeze_qty_limit.get(symbol)
+        max_lots = max(1, (freeze // multiplier)) if freeze else int(qty)
+        remaining, ids = int(qty), []
+        while remaining > 0:
+            chunk = min(remaining, max_lots)
+            order_id = broker.place_sl_buy_order(symbol, chunk * multiplier, strike, pe_ce, trigger_price, limit_price, intraday)
+            if order_id in (-1, 0, None, ''):
+                logging.error(f"place_sl_buy failed for {account} {symbol} {strike} {pe_ce} after ids {ids}")
+                if ids:
+                    self.cancel_order(account, ','.join(ids))
+                return -1
+            ids.append(str(order_id))
+            remaining -= chunk
+            if remaining > 0:
+                time.sleep(1)
+        logging.info(f"SL buy for {account} {symbol} {strike} {pe_ce}: {qty} lots trigger {trigger_price} limit {limit_price} ids {ids}")
+        return ','.join(ids)
+
+    def cancel_order(self, account, order_id):
+        """Cancel an open order (comma-joined ids for split orders). True only if every cancel was accepted."""
+        broker = self._broker(account)
+        if broker is None or not hasattr(broker, 'cancel_order'):
+            logging.error(f"cancel_order: no broker connection for {account}")
+            return False
+        results = [broker.cancel_order(i.strip()) for i in str(order_id).split(',') if i.strip()]
+        return bool(results) and all(results)
+
     def order_status(self, account, order_id, old_price):
         # Split orders store multiple ids as a comma-joined string; poll each and aggregate
         if isinstance(order_id, str) and ',' in order_id:

@@ -958,6 +958,60 @@ class fivepaise_api(object):
             return -1, None
         return order_id.get('BrokerOrderID', -1), tokenInfo['Expiry'] if tokenInfo is not None else None
 
+    def place_sl_buy_order(self, symbol, qty, strike_price, pe_ce, trigger_price, limit_price, intraday=False):
+        """Stop-loss limit BUY for a sold option leg (exchanges block SL-M on index options).
+
+        Returns the broker order id, or -1 on failure. No retry: the caller tries again on its next run."""
+        try:
+            self._fix_shared_payload_bug()      # resets the shared payload body, so these SL fields don't leak
+            tokenInfo = self.getTokenInfo(symbol, strike_price, pe_ce)
+            if tokenInfo is None:
+                return -1
+            if qty % int(tokenInfo['LotSize']) != 0:
+                return -1
+            response = self.obj.place_order(
+                OrderType='B',
+                Exchange='B' if symbol == "SENSEX" else 'N',
+                ExchangeType='D',
+                ScripCode=int(tokenInfo['ScripCode']),
+                Qty=int(qty),
+                Price=limit_price,
+                StopLossPrice=trigger_price,
+                IsStopLossOrder=True,
+                IsIntraday=intraday
+            )
+            logger.info(f"[{self.account}] SL buy placed: {symbol} {strike_price} {pe_ce} qty={qty} "
+                        f"trigger={trigger_price} limit={limit_price} response={response}")
+            if not response:
+                return -1
+            order_id = response.get('BrokerOrderID', -1)
+            return order_id if order_id not in (None, 0, '') else -1
+        except Exception as e:
+            logger.error(f"[{self.account}] Error placing SL buy order {symbol} {strike_price} {pe_ce}: {e}")
+            return -1
+
+    def cancel_order(self, order_id):
+        """Cancel an open order by broker order id. 5paisa cancels by exchange order id, so look it up first.
+        Returns True if the broker accepted the cancel."""
+        try:
+            self._fix_shared_payload_bug()
+            book = pd.DataFrame(self.obj.order_book())
+            id_col = next((c for c in ['BrokerOrderId', 'BrokerOrderID', 'brokerOrderId'] if c in book.columns), None)
+            if id_col is None or 'ExchOrderID' not in book.columns:
+                logger.error(f"[{self.account}] Cancel {order_id}: order book lacks id columns {book.columns.tolist()}")
+                return False
+            match = book[book[id_col].astype(str) == str(order_id)]
+            if match.empty:
+                logger.error(f"[{self.account}] Cancel {order_id}: order not found")
+                return False
+            self._fix_shared_payload_bug()
+            response = self.obj.cancel_order(exch_order_id=str(match['ExchOrderID'].values[0]))
+            logger.info(f"[{self.account}] Cancel order {order_id}: {response}")
+            return bool(response) and response.get('Status', 1) == 0
+        except Exception as e:
+            logger.error(f"[{self.account}] Error cancelling order {order_id}: {e}")
+            return False
+
     def place_order_synthetic_future(self, symbol, qty, buy_sell, strike_price, pe_ce, expiry=None):
         """
         Place an order for synthetic futures.

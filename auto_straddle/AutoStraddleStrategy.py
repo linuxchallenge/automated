@@ -49,6 +49,20 @@ def get_strike_interval(symbol):
 
 
 class AutoStraddleStrategy:
+    # Single-leg trades sell this many strikes from ATM. SENSEX uses 3 (300 pts, ~0.4%) to match NIFTY's 2 x 50 in %.
+    NEXT_STRIKES = {'SENSEX': 3}
+
+    def next_strikes(self, symbol):
+        return self.NEXT_STRIKES.get(symbol, 2)
+
+    def next_offset(self, symbol):
+        return self.next_strikes(symbol) * get_strike_interval(symbol)
+
+    @staticmethod
+    def trend_symbol(symbol):
+        """Index whose Alligator trend gates entries. SENSEX has no Alligator feed; it moves with NIFTY."""
+        return "NIFTY" if symbol == "SENSEX" else symbol
+
     def __init__(self, accounts, symbols):
         self.accounts = accounts
         self.symbols = symbols
@@ -94,6 +108,13 @@ class AutoStraddleStrategy:
                         self.expiry_dates[symbol] = nearest_expiry
                         logging.info(f"Fetched expiry for {symbol}: {nearest_expiry}")
 
+            # SENSEX weekly options trade on BSE (regex excludes SENSEX50)
+            bse_fo = symboldf[(symboldf['exchange'] == 'BSE') & (symboldf['segment'] == 'BSE_FO')]
+            sensex = bse_fo[bse_fo['trading_symbol'].str.match(r'SENSEX\b')]
+            if not sensex.empty:
+                self.expiry_dates["SENSEX"] = pd.to_datetime(sorted(sensex['expiry'].unique())[0], unit='ms').date()
+                logging.info(f"Fetched expiry for SENSEX: {self.expiry_dates['SENSEX']}")
+
         except Exception as e:
             logging.error(f"Error fetching expiry dates: {e}")
             # Fallback to empty dict, will use weekday-based logic as backup
@@ -110,6 +131,11 @@ class AutoStraddleStrategy:
 
     def can_enter_new_trade(self, symbol):
         """Check if new trades can be entered based on time restrictions"""
+        # Expiry days only (5-year backtest, ml_test/oos_5y.py: every other day type loses after costs).
+        # Uses the fetched expiry only; the weekday fallback in is_expiry_day is out of date (NIFTY moved to Tuesday).
+        if self.expiry_dates.get(symbol) != datetime.now().date():
+            logging.debug(f"{symbol}: not expiry day ({self.expiry_dates.get(symbol)}), no AutoStraddle entry")
+            return False
         current_time = datetime.now().time()
         if self.is_expiry_day(symbol):
             # On expiry day, don't enter after 1:30 PM
@@ -512,7 +538,7 @@ class AutoStraddleStrategy:
                             if self.check_bearish_option_chain(option_chain_analyzer, symbol):
                                 # Place only CE order
                                 sold_options_info['atm_pe_price'] = -1
-                                ce_strike = atm_ce_strike + (2 * get_strike_interval(symbol))
+                                ce_strike = atm_ce_strike + self.next_offset(symbol)
                                 sold_options_info['ce_open_order_id'] = place_order_obj.place_orders(account, ce_strike, 'CE', symbol, quantity)
 
                                 if sold_options_info['ce_open_order_id'] == -1:
@@ -525,7 +551,7 @@ class AutoStraddleStrategy:
                             elif self.check_bullish_option_chain(option_chain_analyzer, symbol):
                                 # Place only PE order
                                 sold_options_info['atm_ce_price'] = -1
-                                pe_strike = atm_pe_strike - (2 * get_strike_interval(symbol))
+                                pe_strike = atm_pe_strike - self.next_offset(symbol)
                                 sold_options_info['pe_open_order_id'] = place_order_obj.place_orders(account, pe_strike, 'PE', symbol, quantity)
 
                                 if sold_options_info['pe_open_order_id'] == -1:
@@ -565,7 +591,7 @@ class AutoStraddleStrategy:
                         return
 
                     try:
-                        index_trend = index_future_stratergy.get_index_trend(symbol)
+                        index_trend = index_future_stratergy.get_index_trend(self.trend_symbol(symbol))
                         if self.check_bullish_option_chain(option_chain_analyzer, symbol):
                             option_chain_trend = "uptrend"
                         elif self.check_bearish_option_chain(option_chain_analyzer, symbol):
@@ -613,7 +639,7 @@ class AutoStraddleStrategy:
                     if self.check_bearish_option_chain(option_chain_analyzer, symbol):
                         # Place only CE order
                         sold_options_info['atm_pe_price'] = -1
-                        ce_strike = atm_ce_strike + (2 * get_strike_interval(symbol))
+                        ce_strike = atm_ce_strike + self.next_offset(symbol)
                         sold_options_info['ce_open_order_id'] = place_order_obj.place_orders(account, ce_strike, 'CE', symbol, quantity)
                         if sold_options_info['ce_open_order_id'] == -1:
                             error_message = f"Entry CE Order Failed | Strike: {ce_strike} | Qty: {quantity} | Bearish"
@@ -624,7 +650,7 @@ class AutoStraddleStrategy:
                     elif self.check_bullish_option_chain(option_chain_analyzer, symbol):
                         # Place only PE order
                         sold_options_info['atm_ce_price'] = -1
-                        pe_strike = atm_pe_strike - (2 * get_strike_interval(symbol))
+                        pe_strike = atm_pe_strike - self.next_offset(symbol)
                         sold_options_info['pe_open_order_id'] = place_order_obj.place_orders(account, pe_strike, 'PE', symbol, quantity)
                         if sold_options_info['pe_open_order_id'] == -1:
                             error_message = f"Entry PE Order Failed | Strike: {pe_strike} | Qty: {quantity} | Bullish"
@@ -813,7 +839,7 @@ class AutoStraddleStrategy:
         finnifty_movement = 60
         banknifty_movement = 120
         midcpnifty_movement = 35
-        sensex_movement = 100
+        sensex_movement = 200   # ~0.25% of SENSEX, like NIFTY's 60
 
         # function to return movement depending on symbol
         def get_movement(symbol):
@@ -963,7 +989,7 @@ class AutoStraddleStrategy:
         else:
             option_chain_trend = "sideways"
 
-        index_trend = index_future_stratergy.get_index_trend(symbol)
+        index_trend = index_future_stratergy.get_index_trend(self.trend_symbol(symbol))
 
         if sold_options_info.shape[0] == 0:
             if index_trend == option_chain_trend:
@@ -1018,11 +1044,11 @@ class AutoStraddleStrategy:
         # return option_price from option_chain_analyzer
         if option_type == 'CE':
             if self.check_bearish_option_chain(option_chain_analyzer, symbol):
-                return option_chain_analyzer['atm_strike'] + (2 *get_strike_interval(symbol))
+                return option_chain_analyzer['atm_strike'] + self.next_offset(symbol)
             return option_chain_analyzer['atm_strike']
         elif option_type == 'PE':
             if self.check_bullish_option_chain(option_chain_analyzer, symbol):
-                return option_chain_analyzer['atm_strike'] - (2 * get_strike_interval(symbol))
+                return option_chain_analyzer['atm_strike'] - self.next_offset(symbol)
             return option_chain_analyzer['atm_strike']
 
     def check_bullish_option_chain(self, option_chain_info, symbol):

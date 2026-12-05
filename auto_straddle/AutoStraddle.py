@@ -118,7 +118,7 @@ def main():
     accounts_index = []
     accounts_optionbuy = []
     accounts_niftyposition = []
-    symbols = ["NIFTY", "BANKNIFTY"]
+    symbols = ["NIFTY", "BANKNIFTY", "SENSEX"]
 
     current_time_dt = datetime.now().time()
     if current_time_dt > time_dt(23, 45):
@@ -483,6 +483,12 @@ def execute_option_stratergy(auto_straddle_strategy, farsell_straddle_strategy, 
 
     for symbol in symbols:
         option_chain_analyzer = OptionChainData(symbol)
+        option_chain_analyzer.next_strikes = auto_straddle_strategy.next_strikes(symbol)
+        if symbol == "SENSEX":
+            sensex_expiry = auto_straddle_strategy.expiry_dates.get("SENSEX")
+            if sensex_expiry is None:
+                continue    # no BSE expiry fetched: skip SENSEX (AutoStraddle would not enter anyway)
+            option_chain_analyzer.set_bse_expiry_date_pd(pd.Timestamp(sensex_expiry))
 
         strike_data = auto_straddle_strategy.get_strike_price(accounts, symbol)
         pe_strike, ce_strike = farsell_straddle_strategy.get_strangle_strike_price(accounts, symbol)

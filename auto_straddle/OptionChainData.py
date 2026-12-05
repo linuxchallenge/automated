@@ -58,6 +58,10 @@ class OptionChainData:
         #self.url = self.BASE_URL.format(symbol.value)
         self.url = self.BASE_URL.format(symbolinit)
         self.bse_expiry_date_pd = None
+        # strangle strikes = ATM +/- strangle_mult * ATM straddle; positional fr sets 1.25, FarSell keeps 2
+        self.strangle_mult = 2
+        # single-leg AutoStraddle strike = ATM +/- next_strikes strikes (atm_next_* / prev_atm_next_* prices); SENSEX uses 3
+        self.next_strikes = 2
 
     def get_option_chain_info(self, prev_atm_strike, prev_strangle_ce_strike, prev_strangle_pe_strike, symbolData):
 
@@ -203,8 +207,8 @@ class OptionChainData:
             atm_pe_strike = strangle_strike
 
             # ce strangle strike price is 2 times of sum of lastPrice_ce and lastPrice_pe
-            ce_strangle_strike = strangle_strike +  2 * ((df_merge_temp['lastPrice_ce'] + df_merge_temp['lastPrice_pe']).iloc[0])
-            pe_strangle_strike = strangle_strike -  2 * ((df_merge_temp['lastPrice_ce'] + df_merge_temp['lastPrice_pe']).iloc[0])
+            ce_strangle_strike = strangle_strike +  self.strangle_mult * ((df_merge_temp['lastPrice_ce'] + df_merge_temp['lastPrice_pe']).iloc[0])
+            pe_strangle_strike = strangle_strike -  self.strangle_mult * ((df_merge_temp['lastPrice_ce'] + df_merge_temp['lastPrice_pe']).iloc[0])
 
             # round of ce_strangle_strike to nearest strike interval
             ce_strangle_strike = round(ce_strangle_strike / get_strike_interval(symbolData)) * get_strike_interval(symbolData)
@@ -286,13 +290,13 @@ class OptionChainData:
                 )
                 prev_atm_next_ce_price = self.safe_get_dataframe_value(
                     df_ce,
-                    df_ce['strikePrice'] == prev_atm_strike + (2 * get_strike_interval(symbolData)),
+                    df_ce['strikePrice'] == prev_atm_strike + (self.next_strikes * get_strike_interval(symbolData)),
                     'lastPrice',
                     default_value=0
                 )
                 prev_atm_pe_strike_price = self.safe_get_dataframe_value(
                     df_pe,
-                    df_pe['strikePrice'] == prev_atm_strike - (2 * get_strike_interval(symbolData)),
+                    df_pe['strikePrice'] == prev_atm_strike - (self.next_strikes * get_strike_interval(symbolData)),
                     'lastPrice',
                     default_value=0
                 )
@@ -305,8 +309,8 @@ class OptionChainData:
                 'atm_strike': float(atm_ce_strike),
                 'atm_current_ce_price': float(atm_ce_last_price),
                 'atm_current_pe_price': float(atm_pe_last_price),
-                'atm_next_ce_price': float(self.safe_get_dataframe_value(df_ce, df_ce['strikePrice'] == atm_ce_strike + (2 * get_strike_interval(symbolData)), 'lastPrice', 0)),
-                'atm_next_pe_price': float(self.safe_get_dataframe_value(df_pe, df_pe['strikePrice'] == atm_pe_strike - (2 * get_strike_interval(symbolData)), 'lastPrice', 0)),
+                'atm_next_ce_price': float(self.safe_get_dataframe_value(df_ce, df_ce['strikePrice'] == atm_ce_strike + (self.next_strikes * get_strike_interval(symbolData)), 'lastPrice', 0)),
+                'atm_next_pe_price': float(self.safe_get_dataframe_value(df_pe, df_pe['strikePrice'] == atm_pe_strike - (self.next_strikes * get_strike_interval(symbolData)), 'lastPrice', 0)),
                 'prev_atm_strike': prev_atm_strike,
                 'prev_atm_ce_price': float(prev_atm_ce_price),
                 'prev_atm_pe_price': float(prev_atm_pe_price),
@@ -611,8 +615,8 @@ class OptionChainData:
 
         # CE strangle strike price is 2 times of sum of call_ltp and put_ltp
         straddle_sum = df_merge_temp['call_ltp'].iloc[0] + df_merge_temp['put_ltp'].iloc[0]
-        ce_strangle_strike = strangle_strike + 2 * straddle_sum
-        pe_strangle_strike = strangle_strike - 2 * straddle_sum
+        ce_strangle_strike = strangle_strike + self.strangle_mult * straddle_sum
+        pe_strangle_strike = strangle_strike - self.strangle_mult * straddle_sum
 
         # Round to nearest strike interval
         ce_strangle_strike = round(ce_strangle_strike / strike_interval) * strike_interval
@@ -655,8 +659,8 @@ class OptionChainData:
         else:
             prev_atm_ce_price = df_ce[df_ce['strikePrice'] == prev_atm_strike]['call_ltp'].iloc[0] if not df_ce[df_ce['strikePrice'] == prev_atm_strike].empty else 0
             prev_atm_pe_price = df_pe[df_pe['strikePrice'] == prev_atm_strike]['put_ltp'].iloc[0] if not df_pe[df_pe['strikePrice'] == prev_atm_strike].empty else 0
-            prev_atm_next_ce_price = df_ce[df_ce['strikePrice'] == prev_atm_strike + (2 * strike_interval)]['call_ltp'].iloc[0] if not df_ce[df_ce['strikePrice'] == prev_atm_strike + (2 * strike_interval)].empty else 0
-            prev_atm_pe_strike_price = df_pe[df_pe['strikePrice'] == prev_atm_strike - (2 * strike_interval)]['put_ltp'].iloc[0] if not df_pe[df_pe['strikePrice'] == prev_atm_strike - (2 * strike_interval)].empty else 0
+            prev_atm_next_ce_price = df_ce[df_ce['strikePrice'] == prev_atm_strike + (self.next_strikes * strike_interval)]['call_ltp'].iloc[0] if not df_ce[df_ce['strikePrice'] == prev_atm_strike + (self.next_strikes * strike_interval)].empty else 0
+            prev_atm_pe_strike_price = df_pe[df_pe['strikePrice'] == prev_atm_strike - (self.next_strikes * strike_interval)]['put_ltp'].iloc[0] if not df_pe[df_pe['strikePrice'] == prev_atm_strike - (self.next_strikes * strike_interval)].empty else 0
 
         # Save data to a dictionary along with the current time
         result_dict = {
@@ -666,8 +670,8 @@ class OptionChainData:
             'atm_strike': float(atm_ce_strike),
             'atm_current_ce_price': float(atm_ce_last_price),
             'atm_current_pe_price': float(atm_pe_last_price),
-            'atm_next_ce_price': float(df_ce[df_ce['strikePrice'] == atm_ce_strike + (2 * strike_interval)]['call_ltp'].iloc[0]) if not df_ce[df_ce['strikePrice'] == atm_ce_strike + (2 * strike_interval)].empty else 0,
-            'atm_next_pe_price': float(df_pe[df_pe['strikePrice'] == atm_pe_strike - (2 * strike_interval)]['put_ltp'].iloc[0]) if not df_pe[df_pe['strikePrice'] == atm_pe_strike - (2 * strike_interval)].empty else 0,
+            'atm_next_ce_price': float(df_ce[df_ce['strikePrice'] == atm_ce_strike + (self.next_strikes * strike_interval)]['call_ltp'].iloc[0]) if not df_ce[df_ce['strikePrice'] == atm_ce_strike + (self.next_strikes * strike_interval)].empty else 0,
+            'atm_next_pe_price': float(df_pe[df_pe['strikePrice'] == atm_pe_strike - (self.next_strikes * strike_interval)]['put_ltp'].iloc[0]) if not df_pe[df_pe['strikePrice'] == atm_pe_strike - (self.next_strikes * strike_interval)].empty else 0,
             'prev_atm_strike': prev_atm_strike,
             'prev_atm_ce_price': float(prev_atm_ce_price),
             'prev_atm_pe_price': float(prev_atm_pe_price),
@@ -980,8 +984,8 @@ class OptionChainData:
             #print(symbolData, strangle_strike, df_merge_temp['call_ltp'].iloc[0], df_merge_temp['put_ltp'].iloc[0])
 
             # ce strangle strike price is 2 times of sum of lastPrice_ce and lastPrice_pe
-            ce_strangle_strike = strangle_strike +  2 * ((df_merge_temp['call_ltp'] + df_merge_temp['put_ltp']).iloc[0])
-            pe_strangle_strike = strangle_strike -  2 * ((df_merge_temp['call_ltp'] + df_merge_temp['put_ltp']).iloc[0])
+            ce_strangle_strike = strangle_strike +  self.strangle_mult * ((df_merge_temp['call_ltp'] + df_merge_temp['put_ltp']).iloc[0])
+            pe_strangle_strike = strangle_strike -  self.strangle_mult * ((df_merge_temp['call_ltp'] + df_merge_temp['put_ltp']).iloc[0])
 
             #print(strangle_strike, ce_strangle_strike, pe_strangle_strike)
 
@@ -1015,8 +1019,8 @@ class OptionChainData:
             else:
                 prev_atm_ce_price = self.safe_get_dataframe_value(df_ce, df_ce['strikePrice'] == prev_atm_strike, 'call_ltp', 0)
                 prev_atm_pe_price = self.safe_get_dataframe_value(df_pe, df_pe['strikePrice'] == prev_atm_strike, 'put_ltp', 0)
-                prev_atm_next_ce_price = self.safe_get_dataframe_value(df_ce, df_ce['strikePrice'] == prev_atm_strike + (2 * get_strike_interval(symbolData)), 'call_ltp', 0)
-                prev_atm_pe_strike_price = self.safe_get_dataframe_value(df_pe, df_pe['strikePrice'] == prev_atm_strike - (2 * get_strike_interval(symbolData)), 'put_ltp', 0)
+                prev_atm_next_ce_price = self.safe_get_dataframe_value(df_ce, df_ce['strikePrice'] == prev_atm_strike + (self.next_strikes * get_strike_interval(symbolData)), 'call_ltp', 0)
+                prev_atm_pe_strike_price = self.safe_get_dataframe_value(df_pe, df_pe['strikePrice'] == prev_atm_strike - (self.next_strikes * get_strike_interval(symbolData)), 'put_ltp', 0)
 
             # Save data to a dictionary along with the current time
             result_dict = {
@@ -1026,8 +1030,8 @@ class OptionChainData:
                 'atm_strike': float(atm_ce_strike),
                 'atm_current_ce_price': float(atm_ce_last_price),
                 'atm_current_pe_price': float(atm_pe_last_price),
-                'atm_next_ce_price': float(self.safe_get_dataframe_value(df_ce, df_ce['strikePrice'] == atm_ce_strike + (2 * get_strike_interval(symbolData)), 'call_ltp', 0)),
-                'atm_next_pe_price': float(self.safe_get_dataframe_value(df_pe, df_pe['strikePrice'] == atm_pe_strike - (2 * get_strike_interval(symbolData)), 'put_ltp', 0)),
+                'atm_next_ce_price': float(self.safe_get_dataframe_value(df_ce, df_ce['strikePrice'] == atm_ce_strike + (self.next_strikes * get_strike_interval(symbolData)), 'call_ltp', 0)),
+                'atm_next_pe_price': float(self.safe_get_dataframe_value(df_pe, df_pe['strikePrice'] == atm_pe_strike - (self.next_strikes * get_strike_interval(symbolData)), 'put_ltp', 0)),
                 'prev_atm_strike': prev_atm_strike,
                 'prev_atm_ce_price': float(prev_atm_ce_price),
                 'prev_atm_pe_price': float(prev_atm_pe_price),

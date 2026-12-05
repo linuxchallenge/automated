@@ -411,6 +411,53 @@ class angelone_api(object):
             print(f"Error executing place_order: {e}")
             return -1
 
+    def place_sl_buy_order(self, symbol, qty, strike_price, pe_ce, trigger_price, limit_price, intraday=False):
+        """Stop-loss limit BUY for a sold option leg (exchanges block SL-M on index options).
+
+        Returns the order id, or -1 on failure. No retry: the caller tries again on its next run."""
+        try:
+            df = self.getTokenInfo('NFO', 'OPTIDX', symbol, strike_price, pe_ce)
+            if df.empty:
+                return -1
+            tokenInfo = df.iloc[0]
+            if pd.to_datetime(tokenInfo['expiry']).date() < datetime.now().date() and len(df) > 1:
+                tokenInfo = df.iloc[1]
+            lot = int(tokenInfo['lotsize'])
+            if qty % lot != 0:
+                return -1
+            orderparams = {
+                "variety": "STOPLOSS",
+                "tradingsymbol": tokenInfo['symbol'],
+                "symboltoken": tokenInfo['token'],
+                "transactiontype": "BUY",
+                "exchange": "BFO" if symbol == "SENSEX" else "NFO",
+                "ordertype": "STOPLOSS_LIMIT",
+                "producttype": "INTRADAY" if intraday else "CARRYFORWARD",
+                "duration": "DAY",
+                "price": limit_price,
+                "triggerprice": trigger_price,
+                "quantity": qty
+            }
+            orderid = self.obj.placeOrder(orderparams)
+            logger.info(f"SL buy placed: {tokenInfo['symbol']} qty={qty} trigger={trigger_price} limit={limit_price} id={orderid}")
+            if orderid is None or orderid == '' or orderid == 0:
+                return -1
+            return orderid
+        except Exception as e:
+            logger.error(f"Error placing SL buy order {symbol} {strike_price} {pe_ce}: {e}")
+            return -1
+
+    def cancel_order(self, order_id, variety="STOPLOSS"):
+        """Cancel an open order. Returns True if the broker accepted the cancel."""
+        try:
+            response = self.obj.cancelOrder(order_id, variety)
+            ok = bool(response) and response.get('status', False)
+            logger.info(f"Cancel order {order_id}: {response}")
+            return ok
+        except Exception as e:
+            logger.error(f"Error cancelling order {order_id}: {e}")
+            return False
+
     def place_order_option_buy(self, symbol, qty, buy_sell, strike_price, pe_ce):
         try:
             df_org = self.l.token_map

@@ -162,6 +162,12 @@ class FarSellStratergy:
             if account not in self.accounts:
                 raise ValueError(f"Error: Account '{account}' not valid. Choose from {self.accounts}")
 
+            if get_strike_interval(symbol) == 0:
+                # SENSEX and anything else without a strike interval: no loss limit or lot factor
+                # either, so the exit maths would be wrong. AutoStraddle trades SENSEX, FarSell does not.
+                logging.error("FarSell does not support symbol %s, skipping", symbol)
+                return
+
             start_hour = configuration.ConfigurationLoader.get_configuration().get("farsell_hour")
             start_min = configuration.ConfigurationLoader.get_configuration().get("farsell_min")
 

@@ -12,6 +12,7 @@
 
 import traceback
 from datetime import datetime, time, timedelta
+import math
 import os
 import logging
 import time as t
@@ -33,10 +34,21 @@ STRATERGY_SEQ = {
 # Hedge placement enabled only for these (symbol, stratergy) combinations.
 # Closing/verifying already-open hedges is driven by hedge_*_price/state
 # fields in the CSV and is NOT gated by this.
-HEDGE_ENABLED_FOR = {
-    ("NIFTY", "fr"),
-    ("SENSEX", "fr"),
-}
+# Empty since 2026-12: in the 5-year backtest (ml_test/oos_5y.py) 500-point wings cut
+# 'as' to about zero and halved 'fr' in the untouched 2021-24 years.
+HEDGE_ENABLED_FOR = set()
+
+# Rules from the 5-year backtest (ml_test/np_free_backtest.py, ml_test/oos_5y.py), 2026-12:
+AS_BOUNDARY_FACTOR = 0.5   # 'as' exits once spot has moved 0.5 x ATM straddle from the sold strike (was 0.75)
+FR_BOUNDARY_EXIT = False   # 'fr' no longer exits on ATM +/- straddle reaching a sold strike; only the stop loss
+FR_STRANGLE_MULT = 1.25    # 'fr' strikes at ATM +/- 1.25 x ATM straddle (OptionChainData default 2 is FarSell's)
+STOP_LOSS_PER_LOT = {'fr': 2500, 'as': 4000}  # rupees per lot (was fr 400, as 2000)
+
+# Broker-side stop-loss (SL limit BUY) on every open sold leg, as a backstop if the Pi stalls.
+# Accounts listed here get them; empty = off. Turn on one account at 1 lot first and check the broker order book.
+BROKER_STOP_ACCOUNTS = set()
+SL_LIMIT_BUFFER = 0.20     # limit price = trigger x 1.2 (SL-M is blocked on index options, so SL limit acts as market)
+OPTION_TICK = 0.05
 
 class NiftyPositionalStrategy:
     def __init__(self, accounts):
@@ -97,9 +109,9 @@ class NiftyPositionalStrategy:
         # Define entry days based on symbol (use explicit symbol names instead of set indexing)
         dates_to_expiry = 0
         if self.symbol == "SENSEX":
-            dates_to_expiry = 2  # Enter 1 day before expiry
+            dates_to_expiry = 1  # Enter 1 day before expiry (was 2: holding two nights did worse on NIFTY)
         elif self.symbol == "NIFTY":
-            dates_to_expiry = 1  # Enter 2 days before expiry
+            dates_to_expiry = 1  # Enter 1 day before expiry
         else:
             logging.error("Unknown symbol: %s", self.symbol)
             return False
@@ -133,15 +145,15 @@ class NiftyPositionalStrategy:
         return False
 
     def get_entry_start_time(self, catch_up=False):
-        """Entry window start per strategy: fr 9:50 (morning IV places strikes
-        wider), as 13:00 (shorter exposure for nearly the same credit).
+        """Entry window start per strategy: fr 15:00, as 13:00. Both earn from the
+        overnight hold; in the backtest the 09:50-15:00 part of an fr trade lost money.
         Catch-up entries (prior entry day was a holiday) start at 9:30 —
         waiting until afternoon would leave too little premium."""
         if catch_up:
             return time(9, 30)
         if self.stratergy == 'as':
             return time(13, 0)
-        return time(9, 50)
+        return time(15, 0)
 
     def should_exit_trade(self, option_chain_analyzer, sold_options_info, account):
         """
@@ -183,15 +195,15 @@ class NiftyPositionalStrategy:
             upper_boundary = atm_strike + atm_straddle_sum
             lower_boundary = atm_strike - atm_straddle_sum
 
-            # if stratergy is as then upper_boundary and lower_boundary will be 75 %
+            # 'as' boundaries use AS_BOUNDARY_FACTOR x straddle
             if self.stratergy == "as":
-                upper_boundary = atm_strike + (atm_straddle_sum * 0.75)
-                lower_boundary = atm_strike - (atm_straddle_sum * 0.75)
+                upper_boundary = atm_strike + (atm_straddle_sum * AS_BOUNDARY_FACTOR)
+                lower_boundary = atm_strike - (atm_straddle_sum * AS_BOUNDARY_FACTOR)
 
             # Log boundary information for debugging
             logging.debug("Exit check - Upper: %s, CE Strike: %s, Lower: %s, PE Strike: %s", upper_boundary, strangle_ce_strike, lower_boundary, strangle_pe_strike)
 
-            if self.stratergy == "fr":
+            if self.stratergy == "fr" and FR_BOUNDARY_EXIT:
                 # Only check relevant boundaries based on which legs are active
                 if ce_is_active and upper_boundary > strangle_ce_strike:
                     logging.info(
@@ -214,7 +226,7 @@ class NiftyPositionalStrategy:
                 if pe_is_active and upper_boundary < strangle_ce_strike:
                     logging.info(
                         f"Exiting trade - Upper boundary breach: "
-                        f"ATM {atm_strike} + Straddle {atm_straddle_sum} * 0.75 = {upper_boundary} > "
+                        f"ATM {atm_strike} + Straddle {atm_straddle_sum} * {AS_BOUNDARY_FACTOR} = {upper_boundary} < "
                         f"CE Strike {strangle_ce_strike}"
                     )
                     return True
@@ -222,7 +234,7 @@ class NiftyPositionalStrategy:
                 if ce_is_active and lower_boundary > strangle_pe_strike:
                     logging.info(
                         f"Exiting trade - Lower boundary breach: "
-                        f"ATM {atm_strike} - Straddle {atm_straddle_sum} * 0.75 = {lower_boundary} < "
+                        f"ATM {atm_strike} - Straddle {atm_straddle_sum} * {AS_BOUNDARY_FACTOR} = {lower_boundary} > "
                         f"PE Strike {strangle_pe_strike}"
                     )
                     return True
@@ -322,9 +334,9 @@ class NiftyPositionalStrategy:
         """
         Check if current loss exceeds stop loss limits per lot.
         
-        Stop loss thresholds (per lot):
-        - fr strategy: 400
-        - as strategy: 2000
+        Stop loss thresholds (per lot): STOP_LOSS_PER_LOT
+        - fr strategy: 2500
+        - as strategy: 4000
         
         Args:
             sold_options_info: DataFrame with current trade info
@@ -342,10 +354,7 @@ class NiftyPositionalStrategy:
                 return False
 
             # Define stop loss limits per lot for each strategy
-            stop_loss_limits = {
-                'fr': 400,
-                'as': 2000
-            }
+            stop_loss_limits = STOP_LOSS_PER_LOT
 
             stop_loss_limit = stop_loss_limits.get(self.stratergy, 400)
 
@@ -434,6 +443,7 @@ class NiftyPositionalStrategy:
 
                     try:
                         # Fetch analyzer with specific strikes if we have an open trade
+                        option_chain_obj.strangle_mult = FR_STRANGLE_MULT if STRATERGY_SEQ_KEY == "fr" else 2
                         option_chain_analyzer = option_chain_obj.get_option_chain_info(prev_atm, prev_ce, prev_pe, INDEX_SEQ_KEY)
                     except Exception as e:
                         logging.error("Failed to get data from OptionChainData: %s", e)
@@ -507,6 +517,11 @@ class NiftyPositionalStrategy:
             # IMPORTANT: Reload the file to get updated trade states
             existing_sold_options_info = self.read_existing_sold_options_info(sold_options_file_path)
 
+            # Keep a broker-side stop on each open leg (only accounts in BROKER_STOP_ACCOUNTS)
+            if account in BROKER_STOP_ACCOUNTS and not self.is_expiry_day_closing_time():
+                self._manage_broker_stops(existing_sold_options_info, account, quantity, place_order_obj)
+                existing_sold_options_info = self.read_existing_sold_options_info(sold_options_file_path)
+
             # Define expiry_trades BEFORE using it in any code path
             current_expiry = self.get_next_nifty_expiry().strftime("%Y-%m-%d")
             expiry_trades = existing_sold_options_info[
@@ -527,19 +542,26 @@ class NiftyPositionalStrategy:
 
                     spot_price = option_chain_analyzer['spot_price']
 
+                    # Cancel broker-side stops; a leg whose stop already filled keeps its stop fill
+                    sl_closed = self._cancel_broker_stops(existing_sold_options_info, account, place_order_obj)
+
                     # Set close prices to 0 for expiry day closing
-                    existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'strangle_ce_close_price'] = \
-                        max(spot_price - existing_sold_options_info.iloc[-1]['strangle_ce_strike'], 0 )
-                    existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'strangle_pe_close_price'] = \
-                        max(existing_sold_options_info.iloc[-1]['strangle_pe_strike'] - spot_price, 0 )
+                    if 'ce' not in sl_closed:
+                        existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'strangle_ce_close_price'] = \
+                            max(spot_price - existing_sold_options_info.iloc[-1]['strangle_ce_strike'], 0 )
+                    if 'pe' not in sl_closed:
+                        existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'strangle_pe_close_price'] = \
+                            max(existing_sold_options_info.iloc[-1]['strangle_pe_strike'] - spot_price, 0 )
 
                     # Change the tarde state to closed
                     existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'trade_state'] = 'closed'
                     existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'close_time'] = datetime.now()
                     existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'ce_close_state'] = 'closed'
                     existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'pe_close_state'] = 'closed'
-                    existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'ce_close_order_id'] = -1
-                    existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'pe_close_order_id'] = -1
+                    if 'ce' not in sl_closed:
+                        existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'ce_close_order_id'] = -1
+                    if 'pe' not in sl_closed:
+                        existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'pe_close_order_id'] = -1
 
                     # Create flag file to indicate processing is complete for today
                     with open(expiry_closing_flag_file, 'w', encoding='utf-8') as f:
@@ -1024,8 +1046,15 @@ class NiftyPositionalStrategy:
                     f"PE/CE Ratio: {pe_to_ce_ratio:.2f}, ATM: {option_chain_analyzer['atm_strike']}, "
                     f"CE Strike: {ce_strike}, PE Strike: {pe_strike}, Qty: {quantity}")
 
-        # Place orders based on PE/CE ratio
-        if pe_to_ce_ratio < 0.7:
+        # Place orders based on PE/CE ratio ('as' only; 'fr' always sells both legs,
+        # which did better than the ratio choice in the backtest)
+        if self.stratergy == 'fr':
+            logging.info(f"Nifty Positional: {account} {self.symbol} (fr) - "
+                        f"placing both legs at {ce_strike} / {pe_strike} (ratio {pe_to_ce_ratio:.2f} not used)")
+            sold_options_info = self.place_both_legs(
+                sold_options_info, account, ce_strike, pe_strike, quantity, place_order_obj
+            )
+        elif pe_to_ce_ratio < 0.7:
             # Bearish - Place only CE
             logging.info(f"Nifty Positional: {account} {self.symbol} ({self.stratergy}) - "
                         f"BEARISH (ratio {pe_to_ce_ratio:.2f} < 0.7) → Placing CE only at {ce_strike}")
@@ -1510,7 +1539,8 @@ class NiftyPositionalStrategy:
         """
         try:
             if os.path.exists(file_path):
-                df = pd.read_csv(file_path)
+                df = pd.read_csv(file_path, dtype={'ce_sl_order_id': str, 'pe_sl_order_id': str,
+                                                   'ce_sl_date': str, 'pe_sl_date': str})
 
                 # Convert timestamp strings back to datetime objects
                 timestamp_columns = ['open_time', 'close_time']
@@ -1587,6 +1617,122 @@ class NiftyPositionalStrategy:
             updates['strangle_pe_close_price'] = pe_ltp
         return updates
 
+    def _alert(self, account, message):
+        """Telegram warning that, unlike send_error_message, does NOT park the trade's tracking file.
+        Used for broker-stop events: the position is still live and must keep being managed."""
+        try:
+            key = f"stopalert_{account}_{self.symbol}_{self.stratergy}_{message}"
+            now = datetime.now()
+            last = self.last_error_sent.get(key)
+            if last is not None and now - last < timedelta(hours=1):
+                return
+            self.last_error_sent[key] = now
+            text = f"\u26a0\ufe0f Nifty Positional: {self.symbol} ({self.stratergy}) | {message}"
+            logging.warning(text)
+            chat_id = configuration.ConfigurationLoader.get_configuration().get(account + "_telegram")
+            TelegramSend.telegram_send_api().send_message(chat_id, text)
+        except Exception as e:  # never let an alert failure break the strategy loop
+            logging.error("Failed to send broker-stop alert: %s", e)
+
+    # ------------------------------------------------------------ broker-side stop-loss orders
+    @staticmethod
+    def _valid_id(order_id):
+        return str(order_id).strip() not in ('-1', 'nan', 'None', '', '0', '-1.0')
+
+    def _sl_prices(self, sell_price):
+        """Trigger = sell price + the whole per-lot stop in points; limit = trigger x (1 + SL_LIMIT_BUFFER)."""
+        lot_size = 65 if self.symbol == "NIFTY" else 20
+        points = STOP_LOSS_PER_LOT.get(self.stratergy, 2500) / lot_size
+        trigger = math.ceil((float(sell_price) + points) / OPTION_TICK) * OPTION_TICK
+        limit = math.ceil(trigger * (1 + SL_LIMIT_BUFFER) / OPTION_TICK) * OPTION_TICK
+        return round(trigger, 2), round(limit, 2)
+
+    def _open_legs(self, row):
+        """Sold legs that are filled and not yet closing/closed."""
+        return [leg for leg in ('ce', 'pe')
+                if row[f'strangle_{leg}_price'] != -1 and row.get(f'{leg}_open_state') == 'open'
+                and row.get(f'{leg}_close_state') not in ('close_pending', 'closed')]
+
+    def _manage_broker_stops(self, info, account, quantity, place_order_obj):
+        """Keep one broker-side SL BUY per open sold leg for today (DAY orders expire at the close, so a
+        position held overnight gets a fresh stop on expiry day). If a stop has filled, close the whole trade."""
+        try:
+            if info.empty or info.iloc[-1]['trade_state'] != 'open':
+                return
+            now = datetime.now()
+            if not time(9, 16) <= now.time() < time(15, 20):
+                return
+            today, idx, row = now.strftime('%Y-%m-%d'), info.index[-1], info.iloc[-1]
+            sl_hit = False
+            for leg in self._open_legs(row):
+                sl_id, sl_date = row.get(f'{leg}_sl_order_id', -1), str(row.get(f'{leg}_sl_date', ''))
+                sl_state = row.get(f'{leg}_sl_state')
+                if sl_date == today and sl_state == 'pending' and self._valid_id(sl_id):
+                    status, price = place_order_obj.order_status(account, sl_id, row[f'strangle_{leg}_price'])
+                    if status == 'Complete':
+                        info.loc[idx, f'{leg}_sl_state'] = 'filled'
+                        info.loc[idx, f'{leg}_close_state'] = 'closed'
+                        info.loc[idx, f'{leg}_close_order_id'] = sl_id
+                        info.loc[idx, f'strangle_{leg}_close_price'] = price
+                        sl_hit = True
+                        self._alert(account, f"broker stop filled | {leg.upper()} {row[f'strangle_{leg}_strike']} "
+                                             f"at {price} | closing the trade")
+                    elif status == 'Rejected':
+                        info.loc[idx, f'{leg}_sl_state'] = 'rejected'
+                        self._alert(account, f"broker stop rejected/cancelled | {leg.upper()} id {sl_id} "
+                                             f"| no backstop for this leg today")
+                    elif status not in ('Open',):
+                        self._alert_unreadable_order_status(account, f'{leg.upper()} broker stop', sl_id)
+                elif sl_date != today or sl_state == 'failed':     # new day, or retry a failed placement
+                    trigger, limit = self._sl_prices(row[f'strangle_{leg}_price'])
+                    new_id = place_order_obj.place_sl_buy(account, row[f'strangle_{leg}_strike'], leg.upper(),
+                                                          self.symbol, row['quantity'], trigger, limit, False)
+                    info[f'{leg}_sl_order_id'] = info.get(f'{leg}_sl_order_id', pd.Series(index=info.index, dtype=object)).astype(object)
+                    info.loc[idx, f'{leg}_sl_order_id'] = str(new_id)
+                    info.loc[idx, f'{leg}_sl_date'] = today
+                    info.loc[idx, f'{leg}_sl_trigger'] = trigger
+                    info.loc[idx, f'{leg}_sl_state'] = 'pending' if self._valid_id(new_id) else 'failed'
+                    if not self._valid_id(new_id):
+                        self._alert(account, f"broker stop placement failed | {leg.upper()} "
+                                             f"{row[f'strangle_{leg}_strike']} trigger {trigger} | retrying next run")
+            self.store_sold_options_info(info, account)
+            if sl_hit:
+                self._close_position(info, account, row['quantity'], place_order_obj)
+        except Exception as e:
+            logging.error("Error managing broker stops for %s: %s", account, e)
+            logging.error(traceback.format_exc())
+
+    def _cancel_broker_stops(self, info, account, place_order_obj):
+        """Cancel today's pending broker stops before the strategy closes a trade. Returns the legs ('ce'/'pe')
+        whose stop had already filled, and records those fills so the leg is not bought back again."""
+        filled = set()
+        if info.empty:
+            return filled
+        today, idx, row = datetime.now().strftime('%Y-%m-%d'), info.index[-1], info.iloc[-1]
+        for leg in ('ce', 'pe'):
+            sl_id = row.get(f'{leg}_sl_order_id', -1)
+            if row.get(f'{leg}_sl_state') == 'filled':
+                filled.add(leg)
+                continue
+            if row.get(f'{leg}_sl_state') != 'pending' or str(row.get(f'{leg}_sl_date', '')) != today or not self._valid_id(sl_id):
+                continue
+            place_order_obj.cancel_order(account, sl_id)
+            status, price = place_order_obj.order_status(account, sl_id, row[f'strangle_{leg}_price'])
+            if status == 'Complete':
+                filled.add(leg)
+                info.loc[idx, f'{leg}_sl_state'] = 'filled'
+                info.loc[idx, f'{leg}_close_state'] = 'closed'
+                info.loc[idx, f'{leg}_close_order_id'] = sl_id
+                info.loc[idx, f'strangle_{leg}_close_price'] = price
+            elif status == 'Rejected':
+                info.loc[idx, f'{leg}_sl_state'] = 'cancelled'
+            else:
+                info.loc[idx, f'{leg}_sl_state'] = 'cancel_unconfirmed'
+                self._alert(account, f"broker stop cancel NOT confirmed ({status}) | {leg.upper()} id {sl_id} "
+                                     f"| cancel it manually, or it may buy after the close")
+        self.store_sold_options_info(info, account)
+        return filled
+
     def _close_position(self, existing_sold_options_info, account, quantity, place_order_obj,
                         option_chain_analyzer=None):
         """Close open positions including hedges"""
@@ -1594,9 +1740,12 @@ class NiftyPositionalStrategy:
             # Check if it's expiry day closing
             is_expiry_closing = self.is_expiry_day_closing_time()
 
-            # Get the current states for main positions
-            pe_was_opened = existing_sold_options_info.iloc[-1]['strangle_pe_price'] != -1
-            ce_was_opened = existing_sold_options_info.iloc[-1]['strangle_ce_price'] != -1
+            # Cancel broker-side stops first; a leg whose stop already filled must not be bought again
+            sl_closed = self._cancel_broker_stops(existing_sold_options_info, account, place_order_obj)
+
+            # Get the current states for main positions (legs closed by a broker stop count as not open)
+            pe_was_opened = existing_sold_options_info.iloc[-1]['strangle_pe_price'] != -1 and 'pe' not in sl_closed
+            ce_was_opened = existing_sold_options_info.iloc[-1]['strangle_ce_price'] != -1 and 'ce' not in sl_closed
 
             # Get hedge info
             hedge_ce_strike = existing_sold_options_info.iloc[-1].get('hedge_ce_strike')
@@ -1608,8 +1757,8 @@ class NiftyPositionalStrategy:
                 account,
                 existing_sold_options_info.iloc[-1]['strangle_pe_strike'],
                 existing_sold_options_info.iloc[-1]['strangle_ce_strike'],
-                existing_sold_options_info.iloc[-1]['strangle_pe_price'],
-                existing_sold_options_info.iloc[-1]['strangle_ce_price'],
+                existing_sold_options_info.iloc[-1]['strangle_pe_price'] if pe_was_opened else -1,
+                existing_sold_options_info.iloc[-1]['strangle_ce_price'] if ce_was_opened else -1,
                 place_order_obj,
                 quantity,
                 hedge_ce_strike=hedge_ce_strike,
