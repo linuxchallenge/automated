@@ -60,7 +60,7 @@ class LedgerCalculator:
                 'BANKNIFTY': 30,
                 'FINNIFTY': 65,
                 'MIDCPNIFTY': 50,
-                'SENSEX': 10
+                'SENSEX': 20
             },
             'FarSell': {
                 'NIFTY': 65,

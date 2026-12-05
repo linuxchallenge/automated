@@ -39,7 +39,9 @@ STRATERGY_SEQ = {
 HEDGE_ENABLED_FOR = set()
 
 # Rules from the 5-year backtest (ml_test/np_free_backtest.py, ml_test/oos_5y.py), 2026-12:
-AS_BOUNDARY_FACTOR = 0.5   # 'as' exits once spot has moved 0.5 x ATM straddle from the sold strike (was 0.75)
+AS_BOUNDARY_EXIT = False   # 'as' no longer exits on a spot move; only the stop loss (user choice 2026-12-05: more
+                           # profit, deeper worst night - see ml_test/STRATEGY_BACKTESTS.md)
+AS_BOUNDARY_FACTOR = 0.5   # used only if AS_BOUNDARY_EXIT is True: exit once spot has moved 0.5 x ATM straddle
 FR_BOUNDARY_EXIT = False   # 'fr' no longer exits on ATM +/- straddle reaching a sold strike; only the stop loss
 FR_STRANGLE_MULT = 1.25    # 'fr' strikes at ATM +/- 1.25 x ATM straddle (OptionChainData default 2 is FarSell's)
 STOP_LOSS_PER_LOT = {'fr': 2500, 'as': 4000}  # rupees per lot (was fr 400, as 2000)
@@ -220,7 +222,7 @@ class NiftyPositionalStrategy:
                         f"PE Strike {strangle_pe_strike}"
                     )
                     return True
-            elif self.stratergy == "as":
+            elif self.stratergy == "as" and AS_BOUNDARY_EXIT:
                 print(strangle_ce_strike, strangle_pe_strike, upper_boundary, lower_boundary)
                 # For 'as' strategy, check if either boundary is breached
                 if pe_is_active and upper_boundary < strangle_ce_strike:
@@ -428,7 +430,10 @@ class NiftyPositionalStrategy:
                 # Create OptionChainData object
                 try:
                     option_chain_obj = OptionChainData(INDEX_SEQ_KEY)
-                    option_chain_obj.set_bse_expiry_date_pd(self.sensex_date_pd)
+                    # a single date, not the DatetimeIndex: option_chain_recorder does pd.Timestamp(expiry), which
+                    # rejects an Index; None (fetch failed) makes the BSE path fail and fall back to Groww
+                    option_chain_obj.set_bse_expiry_date_pd(
+                        self.sensex_date_pd[0] if self.sensex_date_pd is not None and len(self.sensex_date_pd) else None)
                 except Exception as e:
                     logging.error("Failed to create OptionChainData: %s", e)
                     return False
