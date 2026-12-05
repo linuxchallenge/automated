@@ -838,6 +838,9 @@ class cash_stratergy:
 
     def _process_new_orders(self, data, place_order):
         """Process rows with status 'new' - opening new positions"""
+        if configuration.ConfigurationLoader.is_hard_stop():
+            logger.info("Cash: hardstop is on, skipping new orders")
+            return
         for idx, row in data[data['status'] == 'new'].iterrows():
             logger.info(f"Processing row {row['sl_no']} with symbol {row['symbol']} and sl {row['sl']}")
             try:

@@ -633,7 +633,7 @@ class IndexFutureStratergy:
                         strike_price = round(price / 500) * 500
 
                     if alligator_daily[0] == "uptrend":
-                        if current_trade is None or row_number == -1:
+                        if (current_trade is None or row_number == -1) and not configuration.ConfigurationLoader.is_hard_stop():
                             if historic_data.iloc[-1]['close'] > bullish and alligator[0] == "uptrend":
                                 print("Enter long trade")
                                 self.logger.info("Enter long trade")
@@ -669,7 +669,7 @@ class IndexFutureStratergy:
                                     current_trade = pd.concat([current_trade, new_row], ignore_index=True)
                                     trade_entered = True
                     elif alligator_daily[0] == "downtrend":
-                        if current_trade is None or row_number == -1:
+                        if (current_trade is None or row_number == -1) and not configuration.ConfigurationLoader.is_hard_stop():
                             if historic_data.iloc[-1]['close'] < bearish and alligator[0] == "downtrend":
                                 print ("Enter short trade")
                                 self.logger.info("Enter short trade")

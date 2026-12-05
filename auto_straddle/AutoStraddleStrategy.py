@@ -131,6 +131,9 @@ class AutoStraddleStrategy:
 
     def can_enter_new_trade(self, symbol):
         """Check if new trades can be entered based on time restrictions"""
+        if configuration.ConfigurationLoader.is_hard_stop():
+            logging.info(f"{symbol}: hardstop is on, no AutoStraddle entry")
+            return False
         # Expiry days only (5-year backtest, ml_test/oos_5y.py: every other day type loses after costs).
         # Uses the fetched expiry only; the weekday fallback in is_expiry_day is out of date (NIFTY moved to Tuesday).
         if self.expiry_dates.get(symbol) != datetime.now().date():

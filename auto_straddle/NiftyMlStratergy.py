@@ -197,6 +197,8 @@ class NiftyMlStratergy:
 
     def entries_blocked(self, now):
         """True when new entries were stopped for the day on this account (survives a restart)."""
+        if configuration.ConfigurationLoader.is_hard_stop():
+            return True
         return os.path.exists(self.get_blocked_file_path(now))
 
     def held_signal(self, trades):

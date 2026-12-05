@@ -422,6 +422,9 @@ class FarSellStratergy:
                             # Conditions to re-enter the trade are not met
                             pass
                 else:
+                    if configuration.ConfigurationLoader.is_hard_stop():
+                        logging.info(f"{symbol}: hardstop is on, no FarSell entry")
+                        return
                     # If the file doesn't exist, create a new sold_options_info
                     index_trend = index_future_stratergy.get_index_trend(symbol)
                     if self.check_bullish_option_chain(option_chain_analyzer, symbol):
@@ -756,6 +759,9 @@ class FarSellStratergy:
         return 0, 0
 
     def should_reenter_trade(self, sold_options_info, option_chain_analyzer, symbol, index_future_stratergy):
+        if configuration.ConfigurationLoader.is_hard_stop():
+            logging.info(f"{symbol}: hardstop is on, no FarSell re-entry")
+            return False
 
         profit_amount = self.compute_profit_loss(sold_options_info, sold_options_info.iloc[-1]['symbol'])
         if profit_amount < self.loss_limit(sold_options_info.iloc[-1]['symbol']):

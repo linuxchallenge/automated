@@ -518,7 +518,7 @@ class CommodityStratergy:
                     quantity = account_details.loc[(account_details['Account'] == account) & (account_details['Symbol'] == s)]['quantity'].values[0]
 
                     if alligator_daily[0] == "uptrend":
-                        if current_trade is None or row_number == -1:
+                        if (current_trade is None or row_number == -1) and not configuration.ConfigurationLoader.is_hard_stop():
                             if historic_data.iloc[-1]['close'] > bullish and alligator[0] == "uptrend":
                                 print("Enter long trade")
                                 logging.info("Enter long trade")
@@ -530,7 +530,7 @@ class CommodityStratergy:
                                 current_trade = pd.concat([current_trade, pd.DataFrame([new_row])], ignore_index=True)  # Note the square brackets
                                 trade_entered = True
                     elif alligator_daily[0] == "downtrend":
-                        if current_trade is None or row_number == -1:
+                        if (current_trade is None or row_number == -1) and not configuration.ConfigurationLoader.is_hard_stop():
                             if historic_data.iloc[-1]['close'] < bearish and alligator[0] == "downtrend":
                                 print ("Enter short trade")
                                 logging.info("Enter short trade")

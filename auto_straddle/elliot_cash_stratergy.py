@@ -701,6 +701,9 @@ class ElliotCashStratergy:
 
     def _process_new_orders(self, data, place_order):
         """Process rows with status 'new' — place BUY orders."""
+        if configuration.ConfigurationLoader.is_hard_stop():
+            logger.info("EW: hardstop is on, skipping new orders")
+            return
         for idx, row in data[data['status'] == 'new'].iterrows():
             self._pet_watchdog()
             logger.info(f"EW: Processing new row {row['sl_no']} symbol={row['symbol']} sl={row['sl']}")

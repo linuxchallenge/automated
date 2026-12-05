@@ -897,6 +897,9 @@ class NiftyPositionalStrategy:
 
     def _enter_new_position(self, option_chain_analyzer, account, quantity, place_order_obj, existing_sold_options_info):
         """Enter new position if conditions are met"""
+        if configuration.ConfigurationLoader.is_hard_stop():
+            logging.info(f"Hardstop is on, no positional entry for account {account}")
+            return
         # Entries placed too close to the market close cannot be polled for order
         # status the same day, leaving the trade stuck in open_pending overnight
         current_time = datetime.now().time()

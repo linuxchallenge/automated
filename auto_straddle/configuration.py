@@ -32,6 +32,11 @@ class ConfigurationLoader:
 
         return ConfigurationLoader.configuration
 
+    @staticmethod
+    def is_hard_stop():
+        # hardstop TRUE in the config sheet: exits only, no new entries (read once at startup)
+        return str(ConfigurationLoader.get_configuration().get("hardstop", "FALSE")).strip().upper() == "TRUE"
+
 '''
 # Test the ConfigurationLoader class
 if __name__ == "__main__":
