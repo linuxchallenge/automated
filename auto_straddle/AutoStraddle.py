@@ -37,6 +37,7 @@ from CommodityStratergy import CommodityStratergy
 from cash_stratergy import cash_stratergy
 from IndexFutureStratergy import IndexFutureStratergy
 from NiftyPositionalStrategy import NiftyPositionalStrategy
+from PutRatioStratergy import PutRatioStratergy
 #from optionbuy_stratergy import OptionBuyStrategy
 import logging_config  # pylint: disable=unused-import  # side-effect: configures logging
 # The ML paper strategy is optional: if it cannot be imported the engine must still start.
@@ -300,6 +301,9 @@ def main():
 
     nifty_position_stratergy = NiftyPositionalStrategy(accounts_niftyposition)
 
+    # put ratio: rows with stratergy = pr in the positional sheet; reuses the positional expiry dates
+    put_ratio_stratergy = PutRatioStratergy(accounts_niftyposition, nifty_position_stratergy)
+
     #optionbuy_stratergy = OptionBuyStrategy()
 
     # Set the signal handler (Linux-only — pylint suppressed as this runs on Raspberry Pi)
@@ -340,6 +344,14 @@ def main():
                 signal.alarm(300)  # pylint: disable=no-member
                 try:
                     nifty_position_stratergy.execute_strategy(place_order, nifty_position_account_details)
+                except Exception as e:
+                    logging.error(''.join(traceback.format_exception(type(e), e, e.__traceback__)))
+                    print(''.join(traceback.format_exception(type(e), e, e.__traceback__)))
+
+                # Reset alarm for put ratio strategy (stratergy = pr rows of the positional sheet)
+                signal.alarm(300)  # pylint: disable=no-member
+                try:
+                    put_ratio_stratergy.execute_strategy(place_order, nifty_position_account_details)
                 except Exception as e:
                     logging.error(''.join(traceback.format_exception(type(e), e, e.__traceback__)))
                     print(''.join(traceback.format_exception(type(e), e, e.__traceback__)))
