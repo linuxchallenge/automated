@@ -23,7 +23,17 @@ class ConfigurationLoader:
 
         # Convert the dataframe to a dictionary
         #ConfigurationLoader.configuration = account_details.to_dict('split')
-        ConfigurationLoader.configuration = dict(df.values)
+        ConfigurationLoader.configuration = {k: ConfigurationLoader._to_number(v) for k, v in df.values}
+
+    @staticmethod
+    def _to_number(value):
+        # one text value (e.g. hardstop TRUE/FALSE) makes pandas read the whole column as str
+        for cast in (int, float):
+            try:
+                return cast(value)
+            except (TypeError, ValueError):
+                pass
+        return value
 
     @staticmethod
     def get_configuration():
