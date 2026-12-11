@@ -313,3 +313,30 @@ def test_broker_stop_alerts_never_use_send_error_message(env, scenario):
     assert sent(mod), 'no Telegram alert was sent'
     assert os.path.exists(live) and not os.path.exists(
         live.replace('nifty_pos_options_info', 'nifty_pos_options_info_error'))
+
+
+def test_expiry_close_pl_uses_settlement_prices_and_persists(env):
+    """Regression (10 Dec 2026): expiry P/L treated an ITM PE as worthless and the close was never saved."""
+    mod, s, at = env
+    at(datetime(2026, 12, 8, 15, 24))
+    flags = [f"/tmp/{k}_2026-12-08_avanthi_NIFTY_as.flag" for k in ('expiry_closing_processed', 'pl_message_sent')]
+    for f in flags:
+        if os.path.exists(f):
+            os.remove(f)
+    os.makedirs('pnl')
+    mod.brokrage_calculator.calculate_equity_options.return_value = {'total_charges': 0.0}
+    s.check_if_trade_is_executed = MagicMock()
+    open_trade(s)  # CE 24000 @ 100, PE 24000 @ 95, quantity 2
+    try:
+        s._execute_for_account('avanthi', {'spot_price': 23800}, 2, 'NIFTY', MagicMock())
+    finally:
+        for f in flags:
+            if os.path.exists(f):
+                os.remove(f)
+
+    row = load(s).iloc[-1]
+    assert row['trade_state'] == 'closed'
+    assert row['strangle_ce_close_price'] == 0 and row['strangle_pe_close_price'] == 200
+    msg = sent(mod)[-1]
+    assert 'CE P/L: 13000.00' in msg and 'PE P/L: -13650.00' in msg and 'Total P/L: -650.00' in msg
+    assert pd.read_csv('pnl/consolidated_pnl_12.csv')['TotalPNL'].iloc[-1] == -650

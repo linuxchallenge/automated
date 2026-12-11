@@ -568,6 +568,12 @@ class NiftyPositionalStrategy:
                     if 'pe' not in sl_closed:
                         existing_sold_options_info.loc[existing_sold_options_info.index[-1], 'pe_close_order_id'] = -1
 
+                    # Persist the close and rebuild expiry_trades: it was filtered (a copy) before the close prices were set
+                    existing_sold_options_info.to_csv(sold_options_file_path, index=False)
+                    expiry_trades = existing_sold_options_info[
+                        existing_sold_options_info['expiry'] == current_expiry
+                    ]
+
                     # Create flag file to indicate processing is complete for today
                     with open(expiry_closing_flag_file, 'w', encoding='utf-8') as f:
                         f.write(f"Processed at {datetime.now()}")
